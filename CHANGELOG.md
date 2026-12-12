@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Updated the `serde`, `serde_core`, and `serde_derive` dependencies from
+  1.0.229 to 1.0.230 after 1.0.229 was yanked from crates.io, restoring
+  the Security workflow's advisories check.
+
 ## [0.7.5] - 2026-11-17
 
 ### Added
