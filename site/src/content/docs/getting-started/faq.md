@@ -56,7 +56,7 @@ Nothing by default. Commands write only when you ask them to:
 - **`dbtl docs --out <DIR>`** writes the generated Markdown tree, and `--clean` also deletes the stale pages in it.
 - **`--report <fmt>:<path>`** on `check`, `lint`, and `impact` writes a report file. `--step-summary` appends the Markdown report to the file `GITHUB_STEP_SUMMARY` names.
 - **The TUI `P` key** runs `dbt parse`, which writes `target/` the way dbt does.
-- **The TUI `e` key** writes an export into the current directory: the lineage as `<name>_lineage.txt`, or the PR impact report as `<project>_pr_impact.md` from the diff view.
+- **The TUI `e` key** writes an export into the current directory: the lineage as `<name>_lineage.txt`, or the PR impact report as `<project>_pr_impact.md` from the diff view. An existing file is never overwritten: a taken name gets a `-1`, `-2`, … suffix before the extension.
 
 Your per-project view (bookmarks, tabs, the active lens) is saved outside the project under `$XDG_STATE_HOME/dbtl/`, or `~/.local/state/dbtl/` when that variable is unset. See [saved state](../configuration/user-config.md#saved-state).
 

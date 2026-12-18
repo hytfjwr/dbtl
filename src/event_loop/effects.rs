@@ -1,4 +1,5 @@
 use super::*;
+use std::path::Path;
 
 /// Perform a side effect requested by the reducer. The only impure surface:
 /// it suspends/reinits the terminal for `$EDITOR`, shells out to the clipboard,
@@ -39,13 +40,122 @@ pub(super) fn run_effect(
             app.set_notice_level(level, note);
         }
         Effect::WriteFile { path, contents } => {
-            if std::fs::write(&path, contents).is_err() {
-                app.set_notice_level(dbtl::NoticeLevel::Warning, format!("Export failed: {path}"));
+            match write_new_file(Path::new(""), &path, &contents) {
+                // The reducer's optimistic toast named the requested file;
+                // name the one actually written when an existing file pushed
+                // the export to a numbered name.
+                Ok(written) if written != path => app.set_notice(format!("Exported {written}")),
+                Ok(_) => {}
+                Err(e) => app.set_notice_level(
+                    dbtl::NoticeLevel::Warning,
+                    match e.left_behind {
+                        Some(left) => {
+                            format!("Export failed: {path} (partial file {left} left in place)")
+                        }
+                        None => format!("Export failed: {path}"),
+                    },
+                ),
             }
         }
         Effect::DbtParse => run_dbt_parse(terminal, app)?,
     }
     Ok(())
+}
+
+/// How many numbered names [`write_new_file`] tries before giving up.
+const MAX_EXPORT_SUFFIX: u32 = 999;
+
+/// A failed export. `left_behind` names a partial file that stayed on
+/// disk because the platform can't confirm it is still the one the
+/// export created (see [`remove_partial`]) — the toast reports it.
+#[derive(Debug, PartialEq)]
+pub(super) struct ExportError {
+    pub left_behind: Option<String>,
+}
+
+/// Write `contents` to a NEW file `dir/name`, never replacing an existing
+/// one: when `name` is taken, `<stem>-1.<ext>`, `<stem>-2.<ext>`, … are
+/// tried in turn. Each attempt opens with `create_new`, so a file (or
+/// symlink) appearing between the check and the write is never clobbered
+/// or followed. Returns the file name written (relative to `dir`). A
+/// failed write removes the half-written file while the name still
+/// refers to it.
+pub(super) fn write_new_file(
+    dir: &Path,
+    name: &str,
+    contents: &str,
+) -> Result<String, ExportError> {
+    write_new_file_with(dir, name, |file, _| file.write_all(contents.as_bytes()))
+}
+
+/// [`write_new_file`] with the write itself passed in — the tests fail
+/// it, or swap the file out from under it, to reach the cleanup.
+pub(super) fn write_new_file_with(
+    dir: &Path,
+    name: &str,
+    mut write: impl FnMut(&mut std::fs::File, &Path) -> std::io::Result<()>,
+) -> Result<String, ExportError> {
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, Some(ext)),
+        _ => (name, None),
+    };
+    let failed = ExportError { left_behind: None };
+    for n in 0..=MAX_EXPORT_SUFFIX {
+        let candidate = match (n, ext) {
+            (0, _) => name.to_string(),
+            (n, Some(ext)) => format!("{stem}-{n}.{ext}"),
+            (n, None) => format!("{stem}-{n}"),
+        };
+        let path = dir.join(&candidate);
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err(failed),
+        };
+        if write(&mut file, &path).is_err() {
+            let left = remove_partial(&file, &path);
+            return Err(ExportError {
+                left_behind: left.then_some(candidate),
+            });
+        }
+        return Ok(candidate);
+    }
+    // Every numbered name is taken.
+    Err(failed)
+}
+
+/// Remove the partial export at `path` — only while `path` still names
+/// `file`, the one this export created: another process may have
+/// replaced the entry during the write, and its file must survive. Unix
+/// compares device + inode of the open handle with the path's (not
+/// followed); a swap landing between that comparison and the unlink
+/// still loses, as POSIX has no unlink-if-same-file. Returns whether a
+/// partial file was left in place.
+#[cfg(unix)]
+fn remove_partial(file: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let ours = match (file.metadata(), std::fs::symlink_metadata(path)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    };
+    if ours {
+        return std::fs::remove_file(path).is_err();
+    }
+    // The name now holds someone else's file (or nothing); ours is no
+    // longer reachable by it.
+    false
+}
+
+/// Windows: std has no stable way to read a file's identity (the file
+/// index is unstable), so ownership can't be confirmed — the partial file
+/// stays and the toast names it, rather than risk deleting a replacement.
+#[cfg(not(unix))]
+fn remove_partial(_: &std::fs::File, _: &Path) -> bool {
+    true
 }
 
 /// Run `dbt parse` in the project root and adopt the regenerated

@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The TUI exports (`e` for the lineage, `e` in the `D` modal for the PR
+  impact report) no longer overwrite an existing file: a taken name gets
+  a `-1`, `-2`, … suffix before the extension, and the toast names the
+  file actually written.
+
 ## [0.7.6] - 2026-12-12
 
 ### Fixed
