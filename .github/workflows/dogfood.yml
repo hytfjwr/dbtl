@@ -108,7 +108,7 @@ jobs:
         run: |
           [ "$EXIT_CODE" = "0" ] || { echo "::error::exit-code is $EXIT_CODE, want 0"; exit 1; }
           [ -f "$REPORT" ] || { echo "::error::report output points at a missing file: '$REPORT'"; exit 1; }
-          head -n1 "$REPORT" | grep -qF '<!-- dbtl:report -->' || { echo "::error::the markdown report lacks the marker line"; exit 1; }
+          grep -qF '<!-- dbtl:report -->' <<< "$(head -n1 "$REPORT")" || { echo "::error::the markdown report lacks the marker line"; exit 1; }
           [ -f "$SARIF" ] || { echo "::error::sarif output points at a missing file: '$SARIF'"; exit 1; }
           jq -e '.version == "2.1.0"' "$SARIF" >/dev/null || { echo "::error::the SARIF file is not version 2.1.0 JSON"; exit 1; }
 
@@ -146,9 +146,9 @@ jobs:
         run: |
           out="$(bash "$GITHUB_WORKSPACE/action/comment.sh")"
           echo "$out"
-          echo "$out" | grep -qF 'GET /repos/' || { echo "::error::the dry-run plan does not describe the existing-comment lookup"; exit 1; }
-          echo "$out" | grep -qF 'PATCH /repos/' || { echo "::error::the dry-run plan does not describe the comment update"; exit 1; }
-          echo "$out" | grep -qF 'POST /repos/' || { echo "::error::the dry-run plan does not describe the comment create"; exit 1; }
+          grep -qF 'GET /repos/' <<< "$out" || { echo "::error::the dry-run plan does not describe the existing-comment lookup"; exit 1; }
+          grep -qF 'PATCH /repos/' <<< "$out" || { echo "::error::the dry-run plan does not describe the comment update"; exit 1; }
+          grep -qF 'POST /repos/' <<< "$out" || { echo "::error::the dry-run plan does not describe the comment create"; exit 1; }
 
       - name: Verify the dry-run SARIF plan
         env:
@@ -156,7 +156,7 @@ jobs:
         run: |
           out="$(bash "$GITHUB_WORKSPACE/action/sarif_dry_run.sh")"
           echo "$out"
-          echo "$out" | grep -qF 'codeql-action/upload-sarif' || { echo "::error::the dry-run plan does not describe the SARIF upload"; exit 1; }
+          grep -qF 'codeql-action/upload-sarif' <<< "$out" || { echo "::error::the dry-run plan does not describe the SARIF upload"; exit 1; }
 
       # The committed jaffle_finance fixture trips the error-severity lint
       # rules that still gate by default (missing_primary_key_tests), so

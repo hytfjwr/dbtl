@@ -161,7 +161,7 @@ jobs:
           bin="target/${TARGET}/release/dbtl"
           file "$bin"
           ldd "$bin" || true
-          if readelf -l "$bin" | grep -q INTERP; then
+          if grep -q INTERP <<< "$(readelf -l "$bin")"; then
             echo "::error::$bin requests a dynamic loader — not fully static:"
             readelf -l "$bin" | grep -A2 INTERP
             exit 1
@@ -185,7 +185,7 @@ jobs:
           mkdir "$staging"
           install -m 755 "target/${TARGET}/release/dbtl" "$staging/dbtl"
           cp LICENSE README.md "$staging/"
-          cp -r completions man "$staging/"
+          cp -R completions man "$staging/"
           tar -czf "${staging}.tar.gz" "$staging"
 
       - name: Package (zip)
