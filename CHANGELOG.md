@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Loading a `manifest.json` larger than 2 GiB now fails with an error that
+  names the file's size and the limit, instead of reading it whole into
+  memory. Real manifests, even for very large projects, stay well under
+  the limit.
+
 ## [0.7.6] - 2026-12-12
 
 ### Fixed
