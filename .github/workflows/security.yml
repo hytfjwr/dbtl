@@ -68,7 +68,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # No version given: the install-action pin decides it (0.11.0 at this
+      # No version given: the install-action pin decides it (0.12.0 at this
       # pin), and the download is verified against the checksum in its
       # manifest. jactionlint lints workflow `run:` bodies through the
       # `shellcheck` it finds on PATH, and the script lint runs it directly,

@@ -74,7 +74,7 @@ jobs:
               *)     new="${major}.${minor}.$((patch + 1))" ;;
             esac
           fi
-          if ! printf '%s' "$new" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+          if ! [[ "$new" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Invalid version: $new"
             exit 1
           fi
