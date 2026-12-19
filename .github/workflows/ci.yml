@@ -62,7 +62,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
           components: rustfmt, clippy
 
       - name: Cache cargo
@@ -105,7 +105,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
 
       # The Windows leg links ~40 test binaries serially; writing a full PDB
       # per binary is its slowest stage. Link with the bundled rust-lld and
@@ -209,7 +209,7 @@ jobs:
         if: needs.changes.outputs.code != 'false'
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
           targets: wasm32-unknown-unknown
 
       - name: Cache cargo
@@ -277,7 +277,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -306,7 +306,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
           components: llvm-tools-preview
 
       # No cargo cache: llvm-cov's instrumented artifacts help no other job,
@@ -369,7 +369,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -408,7 +408,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: stable
+          toolchain: "1.100.1"
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

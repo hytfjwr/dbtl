@@ -139,11 +139,13 @@ A fix is only ever applied when it is provably safe — the edit is refused, and
 - deleting the range would split a Jinja tag or a paired `{% … %}`/`{% end… %}` block,
 - the result would not re-parse, or would introduce a finding under any other rule (a deleted CTE holding the last `ref()` to a model is left in place — removing it would orphan that model),
 - the file on disk no longer matches the graph's raw text (a stale `manifest.json` or a mid-run edit), or the planned edits overlap.
+- the model file is a symbolic link — writing through it would change a file outside the path the manifest names, and replacing it would turn the link into a regular file.
+- the model file's directory resolves outside the project through a symbolic link (a linked directory that stays inside the project is fine).
 
 How a fix run behaves:
 
 - `--fix` repeats until nothing more changes, so a delete that makes another CTE unread is cleaned up in the same run. A second `--fix` is always a no-op.
-- Every write goes through a temporary sibling file and an atomic rename. It preserves the file's LF or CRLF style and whether it ends with a newline.
+- Every write goes through a newly created temporary sibling file with an unpredictable name and an atomic rename. The file is checked again just before the rename, so an edit saved while the temporary file was being written is kept and the file is listed as refused. It preserves the file's LF or CRLF style and whether it ends with a newline.
 - `--fix-dry-run` previews the same patch as a unified diff per file, then prints the post-fix report `--fix` would produce. The diff goes to stdout for the human formats and to stderr for the machine ones, so `--format json` stays parseable.
 - Every refused edit is listed — `N fix edits refused:` followed by one `file: rule — reason` line per refusal in the text summary, and the same rows under `summary.fix_refused` in JSON — on `--fix` and `--fix-dry-run` alike.
 

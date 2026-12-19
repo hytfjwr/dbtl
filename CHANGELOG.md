@@ -12,6 +12,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   impact report) no longer overwrite an existing file: a taken name gets
   a `-1`, `-2`, … suffix before the extension, and the toast names the
   file actually written.
+- `lint --fix` now writes each file through a temp file with an
+  unpredictable name that it creates exclusively, so a file or symlink
+  already sitting at the temp name is never overwritten or followed. A
+  model file that is itself a symlink is left unchanged and its edits are
+  listed as refused, instead of the link being replaced by a regular file.
+  So is a model file whose directory resolves outside the project through
+  a symlinked parent directory; linked directories inside the project
+  still work. The file is checked again right before the rename, after
+  the temp file is written, so an edit saved meanwhile is kept.
 
 ## [0.7.6] - 2026-12-12
 
