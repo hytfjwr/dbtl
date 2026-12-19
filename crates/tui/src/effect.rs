@@ -12,8 +12,9 @@ pub enum Effect {
     Yank(String),
     /// Re-read the manifest from disk and rebuild the app (preserving selection).
     ReloadManifest,
-    /// Write `contents` to `path` (relative to the cwd). Used by the lineage
-    /// export; overwrites an existing file like a shell redirect would.
+    /// Write `contents` to a new file at `path` (relative to the cwd). Used by
+    /// the exports; never overwrites — when `path` exists the loop writes
+    /// `<stem>-1.<ext>`, `<stem>-2.<ext>`, … instead and names it in the toast.
     WriteFile { path: String, contents: String },
     /// Suspend the TUI and run `dbt parse` in the project root, then adopt the
     /// regenerated `target/manifest.json` as the data source (full-fidelity

@@ -12,6 +12,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   names the file's size and the limit, instead of reading it whole into
   memory. Real manifests, even for very large projects, stay well under
   the limit.
+- The TUI exports (`e` for the lineage, `e` in the `D` modal for the PR
+  impact report) no longer overwrite an existing file: a taken name gets
+  a `-1`, `-2`, … suffix before the extension, and the toast names the
+  file actually written.
 - `lint --fix` now writes each file through a temp file with an
   unpredictable name that it creates exclusively, so a file or symlink
   already sitting at the temp name is never overwritten or followed. A

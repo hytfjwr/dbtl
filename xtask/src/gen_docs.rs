@@ -226,6 +226,9 @@ fn keybindings_markdown() -> String {
          exports the lineage view as `<model>_lineage.txt` \
          (`<project>_overview.txt` from the whole-graph overview), and the `D` \
          modal's `e` exports the PR impact report as `<project>_pr_impact.md`. \
+         An export never overwrites a file: a taken name gets a `-1`, `-2`, … \
+         suffix before the extension (`<model>_lineage-1.txt`), and the toast \
+         names the file written. \
          `o` opens the model's file with `$VISUAL`, falling back to `$EDITOR` \
          when it is unset.\n\n\
          `Cmd`-modified bindings are delivered only by terminals that speak \

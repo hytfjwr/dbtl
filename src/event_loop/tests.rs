@@ -1642,3 +1642,111 @@ fn drawer_flag_cannot_shadow_the_home_body() {
         "no drawer targets leak over the home body: {targets:?}"
     );
 }
+
+/// The TUI export never replaces a file: a free name is written as asked,
+/// a taken one moves to `<stem>-N.<ext>`, and the existing files keep
+/// their bytes.
+#[test]
+fn write_new_file_never_overwrites() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    assert_eq!(
+        write_new_file(dir, "m_lineage.txt", "first").unwrap(),
+        "m_lineage.txt"
+    );
+    assert_eq!(
+        write_new_file(dir, "m_lineage.txt", "second").unwrap(),
+        "m_lineage-1.txt"
+    );
+    assert_eq!(
+        write_new_file(dir, "m_lineage.txt", "third").unwrap(),
+        "m_lineage-2.txt"
+    );
+    let read = |n: &str| std::fs::read_to_string(dir.join(n)).unwrap();
+    assert_eq!(read("m_lineage.txt"), "first");
+    assert_eq!(read("m_lineage-1.txt"), "second");
+    assert_eq!(read("m_lineage-2.txt"), "third");
+
+    // Only the extension is split off — a dotted stem keeps its dots, and
+    // a name without an extension gets a plain suffix.
+    std::fs::write(dir.join("a.b_pr_impact.md"), "x").unwrap();
+    assert_eq!(
+        write_new_file(dir, "a.b_pr_impact.md", "y").unwrap(),
+        "a.b_pr_impact-1.md"
+    );
+    std::fs::write(dir.join("plain"), "x").unwrap();
+    assert_eq!(write_new_file(dir, "plain", "y").unwrap(), "plain-1");
+}
+
+/// A dangling symlink at the export name counts as taken: the export goes
+/// to the next name instead of creating the link's target.
+#[cfg(unix)]
+#[test]
+fn write_new_file_never_follows_a_symlink() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let target = dir.join("elsewhere.txt");
+    std::os::unix::fs::symlink(&target, dir.join("m_lineage.txt")).unwrap();
+    assert_eq!(
+        write_new_file(dir, "m_lineage.txt", "x").unwrap(),
+        "m_lineage-1.txt"
+    );
+    assert!(!target.exists(), "the link's target is never created");
+}
+
+/// Once every numbered name is taken the export fails instead of
+/// overwriting one.
+#[test]
+fn write_new_file_gives_up_when_every_name_is_taken() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(dir.join("m.txt"), "keep").unwrap();
+    for n in 1..=999 {
+        std::fs::write(dir.join(format!("m-{n}.txt")), "keep").unwrap();
+    }
+    assert!(write_new_file(dir, "m.txt", "new").is_err());
+    assert_eq!(std::fs::read_to_string(dir.join("m.txt")).unwrap(), "keep");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("m-999.txt")).unwrap(),
+        "keep"
+    );
+}
+
+/// A write that fails after the export was created removes the partial
+/// file — it is still the one the export created.
+#[cfg(unix)]
+#[test]
+fn write_new_file_removes_its_partial_file_on_a_failed_write() {
+    use std::io::Write as _;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let err = write_new_file_with(dir, "m.txt", |file, _| {
+        file.write_all(b"half")?;
+        Err(std::io::Error::other("disk full"))
+    })
+    .unwrap_err();
+    assert_eq!(err.left_behind, None);
+    assert!(!dir.join("m.txt").exists(), "the partial file is removed");
+}
+
+/// A file that replaced the export while its write was failing is
+/// another process's — the cleanup leaves it alone.
+#[cfg(unix)]
+#[test]
+fn write_new_file_keeps_a_replacement_after_a_failed_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let err = write_new_file_with(dir, "m.txt", |_, path| {
+        let theirs = path.with_file_name("theirs.txt");
+        std::fs::write(&theirs, "theirs").unwrap();
+        std::fs::rename(&theirs, path).unwrap();
+        Err(std::io::Error::other("disk full"))
+    })
+    .unwrap_err();
+    assert_eq!(err.left_behind, None);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("m.txt")).unwrap(),
+        "theirs",
+        "the replacement survives"
+    );
+}
