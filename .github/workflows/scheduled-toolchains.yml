@@ -16,8 +16,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # New lints land in beta first — catch them here, not when stable rolls
-  # forward and every PR starts failing Lint at once.
+  # New lints land in beta first — catch them here, not when the pinned
+  # stable is bumped and Lint starts failing on all of them at once.
   clippy-beta:
     name: Clippy (beta)
     runs-on: ubuntu-latest

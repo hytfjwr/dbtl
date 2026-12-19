@@ -9,6 +9,7 @@
 
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -202,6 +203,12 @@ impl FileGate {
 /// - a missing `original_file_path` or an unreadable file leaves the
 ///   finding alone (the unreadable case warns — a `.sql` the graph
 ///   says exists but the run can't open);
+/// - a file that is a symlink is never edited: writing through it would
+///   change a file outside the path the manifest names, and renaming
+///   over it would turn the link into a regular file;
+/// - a file whose directory resolves outside the project root (a
+///   linked directory partway down the path) is never edited; links
+///   that stay inside the project are fine;
 /// - `disk bytes != the resolved dag's raw_code` means a stale manifest
 ///   or a file touched mid-run — never patched, warned once.
 ///
@@ -239,6 +246,9 @@ fn node_file(
         return FileGate::Refused(ofp, "not a project-relative path".to_string());
     }
     let path = root.join(&ofp);
+    if is_symlink(&path) {
+        return FileGate::Refused(ofp, SYMLINK_REFUSAL.to_string());
+    }
     let on_disk = disk
         .entry(path.clone())
         .or_insert_with(|| std::fs::read_to_string(&path).ok());
@@ -248,6 +258,9 @@ fn node_file(
             "model source file is missing or unreadable".to_string(),
         );
     };
+    if !resolves_inside(root, &path) {
+        return FileGate::Refused(ofp, OUTSIDE_REFUSAL.to_string());
+    }
     let Some(expected) = resolved.dag.raw_code(uid) else {
         return FileGate::Skip;
     };
@@ -695,47 +708,86 @@ pub(super) fn run_fixes(req: &FixRequest, write: bool) -> Result<FixOutcome, Cli
     })
 }
 
+/// The refusal reason for a model file that is a symlink — the gate and
+/// the write both report it.
+const SYMLINK_REFUSAL: &str = "file is a symbolic link (--fix does not write through links)";
+
+/// Whether `path` itself is a symlink (not followed).
+fn is_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// The refusal reason for a model file whose directory resolves outside
+/// the project root.
+const OUTSIDE_REFUSAL: &str =
+    "file resolves outside the project (a parent directory is a symbolic link)";
+
+/// Whether `path`'s directory, with every link resolved, still lies
+/// under `root` (resolved too). The lexical `..` check can't see a
+/// linked directory partway down — `models/shared -> /elsewhere` would
+/// send the temp file and the rename outside the project. Linked
+/// directories that stay inside the project keep working. On Windows,
+/// `canonicalize` resolves junctions the same way. A path that can't be
+/// resolved counts as outside.
+fn resolves_inside(root: &Path, path: &Path) -> bool {
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    match (root.canonicalize(), dir.canonicalize()) {
+        (Ok(root), Ok(dir)) => dir.starts_with(root),
+        _ => false,
+    }
+}
+
 /// `(ofp, refusal reason)` per file [`write_fixed`] left alone — the
 /// caller formats the warning and the refusal row from the pair.
 type WriteSkip = (String, String);
 
 /// `--fix`'s write: a sibling temp file + `rename`, so a crash mid-write
-/// can never leave a half-written `.sql`. The `before` bytes are
-/// re-checked first — a file that drifted between the read and the write
-/// is skipped with a warning, never stomped (the compare→rename gap
-/// can't close fully on POSIX; the re-read narrows it to microseconds).
-/// Returns the written paths plus `(ofp, reason)` for each skipped file —
-/// the caller formats the warning and the refusal row from the pair.
+/// can never leave a half-written `.sql`. The target is checked against
+/// the `before` bytes twice: once up front (a file that already drifted
+/// costs no temp file), and again after the temp file is written and
+/// synced, right before the rename — an edit saved, or a link swapped
+/// in, while the temp file was being prepared is skipped with a
+/// warning, never stomped. Returns the written paths plus `(ofp,
+/// reason)` for each skipped file — the caller formats the warning and
+/// the refusal row from the pair.
+///
+/// Two POSIX races remain. POSIX has no rename that fails when the
+/// target changed, so an edit landing between the last check and the
+/// rename (an `lstat`, an open and a read of the file) is replaced. And
+/// the rename names the temp file by path after its handle is closed: an
+/// account that can write to the model's directory could swap the
+/// temp entry in that gap — but that account can already rewrite the
+/// model file itself, so `--fix` doesn't try to defend against it.
 fn write_fixed(files: &[FixFile]) -> Result<(Vec<PathBuf>, Vec<WriteSkip>), CliError> {
+    write_fixed_with(files, |_| {})
+}
+
+/// [`write_fixed`] with a hook that runs after each temp file is synced
+/// and before the target's last check — the tests change the target
+/// there to land in the window the last check covers.
+fn write_fixed_with(
+    files: &[FixFile],
+    mut before_last_check: impl FnMut(&FixFile),
+) -> Result<(Vec<PathBuf>, Vec<WriteSkip>), CliError> {
     let mut written = Vec::new();
     let mut skipped = Vec::new();
     for f in files {
-        let current = std::fs::read_to_string(&f.path).ok();
-        if current.as_deref() != Some(f.before.as_str()) {
-            skipped.push((
-                f.ofp.clone(),
-                "file changed on disk during the run".to_string(),
-            ));
+        if let Some(reason) = target_drift(&f.path, &f.before) {
+            skipped.push((f.ofp.clone(), reason));
             continue;
         }
-        let name = f
-            .path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let tmp = f.path.with_file_name(format!(".{name}.dbtl-tmp"));
-        if let Err(e) = std::fs::write(&tmp, &f.after) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e)
-                .with_context(|| format!("failed to write {}", tmp.display()))
-                .input();
-        }
+        let (tmp, mut file) = create_sibling_temp(&f.path)
+            .with_context(|| format!("failed to create a temp file beside {}", f.path.display()))
+            .input()?;
         // The rename would otherwise drop the file's mode (execute bit,
-        // restrictive umask) — carry the original permissions over. A
-        // file we can't re-permission stays untouched rather than land
-        // with a wider default mode.
+        // restrictive umask) — carry the original permissions over before
+        // any bytes land. A file we can't re-permission stays untouched
+        // rather than land with a wider default mode.
         if let Ok(meta) = std::fs::metadata(&f.path) {
-            if std::fs::set_permissions(&tmp, meta.permissions()).is_err() {
+            if file.set_permissions(meta.permissions()).is_err() {
+                drop(file);
                 let _ = std::fs::remove_file(&tmp);
                 skipped.push((
                     f.ofp.clone(),
@@ -743,6 +795,23 @@ fn write_fixed(files: &[FixFile]) -> Result<(Vec<PathBuf>, Vec<WriteSkip>), CliE
                 ));
                 continue;
             }
+        }
+        if let Err(e) = file
+            .write_all(f.after.as_bytes())
+            .and_then(|()| file.sync_all())
+        {
+            drop(file);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e)
+                .with_context(|| format!("failed to write {}", tmp.display()))
+                .input();
+        }
+        drop(file);
+        before_last_check(f);
+        if let Some(reason) = target_drift(&f.path, &f.before) {
+            let _ = std::fs::remove_file(&tmp);
+            skipped.push((f.ofp.clone(), reason));
+            continue;
         }
         if let Err(e) = std::fs::rename(&tmp, &f.path) {
             let _ = std::fs::remove_file(&tmp);
@@ -753,6 +822,78 @@ fn write_fixed(files: &[FixFile]) -> Result<(Vec<PathBuf>, Vec<WriteSkip>), CliE
         written.push(f.path.clone());
     }
     Ok((written, skipped))
+}
+
+/// Why `path` no longer holds what the run read — `None` while it is
+/// still a regular file (not a link) whose bytes are `before`. Nothing
+/// here follows a link at `path`: `lstat` decides the type, and on Unix
+/// the opened handle must be the same file (device + inode) `lstat`
+/// saw, so a swap between the two counts as a change.
+fn target_drift(path: &Path, before: &str) -> Option<String> {
+    let changed = || Some("file changed on disk during the run".to_string());
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return changed();
+    };
+    if meta.file_type().is_symlink() {
+        return Some(SYMLINK_REFUSAL.to_string());
+    }
+    if !meta.is_file() {
+        return changed();
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return changed();
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let same = file
+            .metadata()
+            .is_ok_and(|m| m.dev() == meta.dev() && m.ino() == meta.ino());
+        if !same {
+            return changed();
+        }
+    }
+    let mut current = String::new();
+    if file.read_to_string(&mut current).is_err() || current != before {
+        return changed();
+    }
+    None
+}
+
+/// A new, empty temp file in `target`'s directory (so the `rename` stays
+/// on one filesystem). The name carries a per-process random suffix and
+/// the open is `create_new` — an existing file or a planted symlink at
+/// the name fails the open instead of being truncated or followed, and
+/// the next name is tried. Owner-only on Unix until the caller copies the
+/// target's mode over.
+fn create_sibling_temp(target: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    use std::hash::{BuildHasher, Hasher};
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    // `RandomState` is seeded from the OS's randomness — unpredictable to
+    // another user, without a new dependency in the shipped binary.
+    let seed = std::collections::hash_map::RandomState::new();
+    for attempt in 0..100u32 {
+        let mut h = seed.build_hasher();
+        h.write_u32(std::process::id());
+        h.write_u32(attempt);
+        let tmp = target.with_file_name(format!(".{name}.{:016x}.dbtl-tmp", h.finish()));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        match opts.open(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not create a unique temp file",
+    ))
 }
 
 /// The `--fix-dry-run` preview for one file — a unified-diff-shaped
@@ -894,5 +1035,116 @@ fn emit_diff_line(out: &mut String, prefix: char, line: &str) {
     if !line.ends_with('\n') {
         out.push('\n');
         out.push_str("\\ No newline at end of file\n");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A model file holding `select 1 as x;\n` and the `FixFile` that
+    /// drops its `;` — the state `run_fixes` hands `write_fixed`.
+    fn fix_file(dir: &Path) -> FixFile {
+        let path = dir.join("m.sql");
+        std::fs::write(&path, "select 1 as x;\n").unwrap();
+        FixFile {
+            ofp: "models/m.sql".to_string(),
+            path,
+            before: "select 1 as x;\n".to_string(),
+            after: "select 1 as x\n".to_string(),
+        }
+    }
+
+    /// The `.dbtl-tmp` files left in `dir`.
+    fn temp_files(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".dbtl-tmp"))
+            .collect()
+    }
+
+    #[test]
+    fn write_fixed_replaces_an_unchanged_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = fix_file(tmp.path());
+        let (written, skipped) = write_fixed(std::slice::from_ref(&f)).unwrap();
+        assert_eq!(written, vec![f.path.clone()]);
+        assert!(skipped.is_empty());
+        assert_eq!(std::fs::read_to_string(&f.path).unwrap(), f.after);
+        assert!(temp_files(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn write_fixed_keeps_an_edit_saved_while_the_temp_file_was_prepared() {
+        // The edit lands after the temp file is written and synced — the
+        // last check before the rename must see it.
+        let tmp = tempfile::tempdir().unwrap();
+        let f = fix_file(tmp.path());
+        let (written, skipped) = write_fixed_with(std::slice::from_ref(&f), |f| {
+            std::fs::write(&f.path, "select 2 as y;\n").unwrap();
+        })
+        .unwrap();
+        assert!(written.is_empty());
+        assert_eq!(
+            skipped,
+            vec![(
+                f.ofp.clone(),
+                "file changed on disk during the run".to_string()
+            )]
+        );
+        assert_eq!(
+            std::fs::read_to_string(&f.path).unwrap(),
+            "select 2 as y;\n",
+            "the user's edit survives"
+        );
+        assert!(
+            temp_files(tmp.path()).is_empty(),
+            "the temp file is removed"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_fixed_keeps_a_link_swapped_in_while_the_temp_file_was_prepared() {
+        // A link with the same bytes behind it replaces the target after
+        // the sync: the rename would turn it back into a regular file, so
+        // the write is refused and the link stays.
+        let tmp = tempfile::tempdir().unwrap();
+        let f = fix_file(tmp.path());
+        let elsewhere = tmp.path().join("elsewhere.sql");
+        std::fs::write(&elsewhere, &f.before).unwrap();
+        let (written, skipped) = write_fixed_with(std::slice::from_ref(&f), |f| {
+            std::fs::remove_file(&f.path).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &f.path).unwrap();
+        })
+        .unwrap();
+        assert!(written.is_empty());
+        assert_eq!(skipped, vec![(f.ofp.clone(), SYMLINK_REFUSAL.to_string())]);
+        assert!(std::fs::symlink_metadata(&f.path)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), f.before);
+        assert!(temp_files(tmp.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolves_inside_follows_links_to_where_they_land() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(root.join("models/real")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("models/out")).unwrap();
+        std::os::unix::fs::symlink(root.join("models/real"), root.join("models/in")).unwrap();
+        assert!(resolves_inside(&root, &root.join("models/real/m.sql")));
+        assert!(resolves_inside(&root, &root.join("models/in/m.sql")));
+        assert!(!resolves_inside(&root, &root.join("models/out/m.sql")));
+        assert!(
+            !resolves_inside(&root, &root.join("models/missing/m.sql")),
+            "an unresolvable directory counts as outside"
+        );
     }
 }
