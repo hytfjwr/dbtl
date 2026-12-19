@@ -3024,6 +3024,289 @@ fn lint_fix_manifest_under_target_writes_the_file() {
     );
 }
 
+/// `models/m.sql` = `select 1 as x;` plus a `target/manifest.json` whose
+/// `raw_code` matches it — the manifest-mode `--fix` setup. Returns the
+/// project root.
+fn fix_manifest_project(dir: &Path) -> PathBuf {
+    let root = common::write_project(
+        dir,
+        &[
+            (
+                "dbt_project.yml",
+                "name: v\nversion: \"1.0.0\"\nconfig-version: 2\n",
+            ),
+            ("models/m.sql", "select 1 as x;\n"),
+        ],
+    );
+    write_fix_manifest(&root, "models/m.sql");
+    root
+}
+
+/// `<root>/target/manifest.json` with one model at `ofp` whose `raw_code`
+/// is `select 1 as x;`.
+fn write_fix_manifest(root: &Path, ofp: &str) {
+    std::fs::create_dir_all(root.join("target")).unwrap();
+    std::fs::write(
+        root.join("target/manifest.json"),
+        r#"{"metadata": {"project_name": "v"},
+ "nodes": {
+  "model.v.m": {
+   "name": "m", "resource_type": "model", "package_name": "v",
+   "path": "m.sql", "original_file_path": "OFP",
+   "raw_code": "select 1 as x;\n"
+  }
+ },
+ "sources": {}, "parent_map": {}, "child_map": {}}"#
+            .replace("OFP", ofp),
+    )
+    .unwrap();
+}
+
+/// `lint --manifest <root>/target/manifest.json --rules trailing_semicolon --fix`.
+fn fix_manifest_run(root: &Path) -> std::process::Output {
+    let manifest = root.join("target/manifest.json");
+    run(&[
+        "lint",
+        "--manifest",
+        manifest.to_str().unwrap(),
+        "--rules",
+        "trailing_semicolon",
+        "--fix",
+    ])
+}
+
+/// The `.dbtl-tmp` files left in `dir` — a finished `--fix` leaves none
+/// of its own.
+fn temp_files(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .filter(|n| n.ends_with(".dbtl-tmp"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn lint_fix_never_clobbers_a_file_at_the_old_temp_name() {
+    // Earlier releases wrote through the fixed name `.<file>.dbtl-tmp`;
+    // a file already sitting there must survive the fix untouched.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = fix_manifest_project(tmp.path());
+    let planted = root.join("models/.m.sql.dbtl-tmp");
+    std::fs::write(&planted, "planted\n").unwrap();
+
+    let out = fix_manifest_run(&root);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    assert_eq!(
+        std::fs::read_to_string(root.join("models/m.sql")).unwrap(),
+        "select 1 as x\n",
+        "the fix still applies"
+    );
+    assert_eq!(std::fs::read_to_string(&planted).unwrap(), "planted\n");
+    assert_eq!(
+        temp_files(&root.join("models")),
+        vec![".m.sql.dbtl-tmp".to_string()],
+        "no temp file of the run is left behind"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn lint_fix_never_follows_a_symlink_at_the_old_temp_name() {
+    // A link planted at the old fixed temp name must not redirect the
+    // write to its destination.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = fix_manifest_project(tmp.path());
+    let victim = tmp.path().join("victim.txt");
+    std::fs::write(&victim, "victim\n").unwrap();
+    std::os::unix::fs::symlink(&victim, root.join("models/.m.sql.dbtl-tmp")).unwrap();
+
+    let out = fix_manifest_run(&root);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    assert_eq!(
+        std::fs::read_to_string(root.join("models/m.sql")).unwrap(),
+        "select 1 as x\n"
+    );
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "victim\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn lint_fix_refuses_a_symlinked_model_file() {
+    // `models/m.sql` is a link to a file elsewhere: writing through it
+    // would edit a file outside the path the manifest names, and a
+    // rename would replace the link with a regular file — neither
+    // happens; the edit is refused like a drifted file, on `--fix` and
+    // `--fix-dry-run` alike.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = fix_manifest_project(tmp.path());
+    let shared = tmp.path().join("shared.sql");
+    let link = root.join("models/m.sql");
+    std::fs::rename(&link, &shared).unwrap();
+    std::os::unix::fs::symlink(&shared, &link).unwrap();
+
+    // The dry run refuses the same edit and previews no diff for it.
+    let manifest = root.join("target/manifest.json");
+    let out = run(&[
+        "lint",
+        "--manifest",
+        manifest.to_str().unwrap(),
+        "--rules",
+        "trailing_semicolon",
+        "--fix-dry-run",
+    ]);
+    assert!(
+        stdout(&out).contains("models/m.sql: trailing_semicolon — file is a symbolic link"),
+        "the dry-run refusal row: {}",
+        stdout(&out)
+    );
+    assert!(
+        !stdout(&out).contains("+++ b/models/m.sql"),
+        "no diff for a refused file: {}",
+        stdout(&out)
+    );
+
+    let out = fix_manifest_run(&root);
+    // The finding stands (file skipped) → the error still gates.
+    assert_eq!(out.status.code(), Some(1), "stderr: {}", stderr(&out));
+    assert!(
+        stderr(&out).contains("--fix: models/m.sql: file is a symbolic link"),
+        "the symlink warning: {}",
+        stderr(&out)
+    );
+    assert!(
+        stdout(&out).contains("models/m.sql: trailing_semicolon — file is a symbolic link"),
+        "the symlink refusal row: {}",
+        stdout(&out)
+    );
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the link stays a link"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&shared).unwrap(),
+        "select 1 as x;\n",
+        "the link's destination is never written"
+    );
+    assert!(temp_files(&root.join("models")).is_empty());
+}
+
+/// A project whose `models/shared` is a link to `target_dir`, with
+/// `target_dir/m.sql` = `select 1 as x;` and a manifest naming
+/// `models/shared/m.sql`. Returns the project root.
+#[cfg(unix)]
+fn fix_project_with_linked_dir(dir: &Path, target_dir: &Path) -> PathBuf {
+    let root = common::write_project(
+        dir,
+        &[(
+            "dbt_project.yml",
+            "name: v\nversion: \"1.0.0\"\nconfig-version: 2\n",
+        )],
+    );
+    std::fs::create_dir_all(root.join("models")).unwrap();
+    std::fs::create_dir_all(target_dir).unwrap();
+    std::fs::write(target_dir.join("m.sql"), "select 1 as x;\n").unwrap();
+    std::os::unix::fs::symlink(target_dir, root.join("models/shared")).unwrap();
+    write_fix_manifest(&root, "models/shared/m.sql");
+    root
+}
+
+#[cfg(unix)]
+#[test]
+fn lint_fix_refuses_a_model_under_a_linked_dir_outside_the_project() {
+    // `models/shared` links to a directory outside the project: the path
+    // is lexically clean and the file itself is regular, but the temp
+    // file and the rename would land outside — refused on `--fix` and
+    // `--fix-dry-run` alike.
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tmp.path().join("outside");
+    let root = fix_project_with_linked_dir(&tmp.path().join("p"), &outside);
+    let refusal = "models/shared/m.sql: trailing_semicolon — file resolves outside the project";
+
+    let manifest = root.join("target/manifest.json");
+    let out = run(&[
+        "lint",
+        "--manifest",
+        manifest.to_str().unwrap(),
+        "--rules",
+        "trailing_semicolon",
+        "--fix-dry-run",
+    ]);
+    assert!(
+        stdout(&out).contains(refusal),
+        "the dry-run refusal row: {}",
+        stdout(&out)
+    );
+
+    let out = fix_manifest_run(&root);
+    assert_eq!(out.status.code(), Some(1), "stderr: {}", stderr(&out));
+    assert!(
+        stderr(&out).contains("--fix: models/shared/m.sql: file resolves outside the project"),
+        "the warning: {}",
+        stderr(&out)
+    );
+    assert!(
+        stdout(&out).contains(refusal),
+        "the refusal row: {}",
+        stdout(&out)
+    );
+    assert_eq!(
+        std::fs::read_to_string(outside.join("m.sql")).unwrap(),
+        "select 1 as x;\n",
+        "the file outside is never written"
+    );
+    assert!(temp_files(&outside).is_empty(), "no temp file outside");
+}
+
+#[cfg(unix)]
+#[test]
+fn lint_fix_writes_through_a_linked_dir_inside_the_project() {
+    // Projects link shared folders; a link that stays inside the project
+    // keeps working, and stays a link.
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("p");
+    let shared = project.join("shared_models");
+    let root = fix_project_with_linked_dir(&project, &shared);
+
+    let out = fix_manifest_run(&root);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    assert_eq!(
+        std::fs::read_to_string(shared.join("m.sql")).unwrap(),
+        "select 1 as x\n"
+    );
+    assert!(
+        std::fs::symlink_metadata(root.join("models/shared"))
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the link stays a link"
+    );
+    assert!(temp_files(&shared).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn lint_fix_keeps_the_file_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = fix_manifest_project(tmp.path());
+    let m = root.join("models/m.sql");
+    std::fs::set_permissions(&m, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+    let out = fix_manifest_run(&root);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    assert_eq!(std::fs::read_to_string(&m).unwrap(), "select 1 as x\n");
+    assert_eq!(
+        std::fs::metadata(&m).unwrap().permissions().mode() & 0o777,
+        0o640,
+        "the replacement carries the original mode"
+    );
+}
+
 #[test]
 fn lint_fix_manifest_outside_target_is_a_usage_error() {
     let tmp = tempfile::tempdir().unwrap();
