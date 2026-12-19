@@ -117,6 +117,13 @@ If you add a job that must gate merges, add it to the aggregate's `needs` —
 `tests/ci_scripts.rs` fails when a job sits outside every aggregate's
 `needs` without being declared report-only.
 
+CI and the release builds use one exact stable Rust release (the
+`toolchain:` of every `dtolnay/rust-toolchain` step), never a floating
+`stable`, so a new Rust release cannot change a build unannounced. Nothing
+bumps it automatically: move every workflow to the new version in one
+change. The `MSRV` job reads `rust-version` from `Cargo.toml` instead, and
+the scheduled Clippy job stays on beta.
+
 `security.yml` runs the small static checks as one `Security checks` job:
 the shell-script lint, the jactionlint action (workflows and composite
 actions, with the profile pinned in `.github/jactionlint.yaml`), the pinact
