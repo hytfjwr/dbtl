@@ -44,6 +44,8 @@ mod toasts;
 mod viewport;
 
 use effects::run_effect;
+#[cfg(test)]
+use effects::{write_new_file, write_new_file_with};
 use mouse::{
     drawer_shortcut, handle_mouse, reconcile_hover_tip, ChromeGeom, HoverTip, PaneDrag,
     TOOLTIP_DELAY,
