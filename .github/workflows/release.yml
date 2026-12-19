@@ -165,60 +165,45 @@ jobs:
               dist/*
           fi
 
+  # Opens a formula update PR on the tap instead of pushing to its main
+  # branch: the tap's own workflow merges it once `brew test-bot` passes.
   homebrew:
     name: Update Homebrew tap
     needs: [prepare, release]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      # gh release download (the tap push authenticates over SSH instead).
+      # gh release download and the tap checkout (a public repository). The
+      # tap is written with HOMEBREW_TAP_TOKEN, a token for the tap only.
       contents: read
     env:
-      TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+      # Only whether the token is set, so the step conditions below can read
+      # it. The token itself goes to the step that pushes and opens the PR.
+      HAS_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
       TAP_REPO: hytfjwr/homebrew-tap
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
+      - name: Skip without a tap token
+        if: env.HAS_TAP_TOKEN != 'true'
+        run: echo "::notice::HOMEBREW_TAP_TOKEN is not set — skipping the Homebrew tap update. Store a fine-grained token for ${TAP_REPO} (contents and pull requests read and write) as this repository's HOMEBREW_TAP_TOKEN secret to enable it (see RELEASING.md)."
+
       - name: Download checksums
+        if: env.HAS_TAP_TOKEN == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ -z "$TAP_DEPLOY_KEY" ]; then
-            echo "::notice::HOMEBREW_TAP_DEPLOY_KEY is not set — skipping the Homebrew tap update. Store the private half of the tap's deploy key as this repository's HOMEBREW_TAP_DEPLOY_KEY secret to enable it (see RELEASING.md)."
-            exit 0
-          fi
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern checksums.txt
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern checksums.txt
 
-      - name: Push formula to the tap
-        env:
-          # github.com's published ed25519 host key — pinned so the
-          # connection never trusts whatever the network presents.
-          GITHUB_HOST_KEY: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+      - name: Check out the tap
+        if: env.HAS_TAP_TOKEN == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.TAP_REPO }}
+          path: tap
+          persist-credentials: false
+
+      - name: Write the formula
+        if: env.HAS_TAP_TOKEN == 'true'
         run: |
-          if [ -z "$TAP_DEPLOY_KEY" ]; then
-            exit 0
-          fi
-          # Load the deploy key into an agent (it never touches disk or the
-          # log) and pin github.com's host key for the SSH connection.
-          mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
-          printf 'github.com %s\n' "$GITHUB_HOST_KEY" > "$HOME/.ssh/known_hosts"
-          eval "$(ssh-agent -s)" >/dev/null
-          trap 'ssh-agent -k >/dev/null 2>&1' EXIT
-          printf '%s\n' "$TAP_DEPLOY_KEY" | ssh-add - >/dev/null
-          export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
-          # Fail loudly when the presented key differs from the pin: verify
-          # the new fingerprint against GitHub's published SSH key
-          # fingerprints, then update GITHUB_HOST_KEY — never trust a
-          # changed key blindly.
-          live=$(ssh-keyscan -t ed25519 github.com 2>/dev/null | awk '$2 == "ssh-ed25519" { print $3; exit }')
-          if [ -z "$live" ]; then
-            echo "::error::ssh-keyscan could not reach github.com — cannot verify the host key."
-            exit 1
-          fi
-          if [ "$live" != "${GITHUB_HOST_KEY#ssh-ed25519 }" ]; then
-            echo "::error::github.com's ed25519 host key does not match this workflow's pinned key. Verify the new fingerprint against GitHub's published SSH key fingerprints, then update GITHUB_HOST_KEY."
-            exit 1
-          fi
-          git clone "git@github.com:${TAP_REPO}.git" tap
           sha_for() {
             awk -v f="dbtl-${TAG}-$1.tar.gz" '$2 == f { print $1 }' checksums.txt
           }
@@ -270,15 +255,54 @@ jobs:
             echo "::error::Missing checksum for one of the targets"
             exit 1
           fi
-          git -C tap config user.name "github-actions[bot]"
-          git -C tap config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git -C tap add Formula/dbtl.rb
-          if git -C tap diff --cached --quiet; then
-            echo "Formula already up to date."
-          else
-            git -C tap commit -m "dbtl ${TAG}"
-            git -C tap push origin HEAD
+
+      # The tap auto-merges a PR only when hytfjwr opened it from a branch of
+      # the tap, it changes nothing but Formula/, Casks/ or README.md, and
+      # brew test-bot passed. The token belongs to hytfjwr and this PR touches
+      # Formula/dbtl.rb alone, so a release needs no manual merge.
+      - name: Open the formula update PR
+        if: env.HAS_TAP_TOKEN == 'true'
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          branch="release/dbtl-${TAG}"
+          cd tap
+          base_branch=$(git rev-parse --abbrev-ref HEAD)
+          git checkout -B "$branch"
+          git add Formula/dbtl.rb
+          if git diff --cached --quiet; then
+            echo "The tap already has dbtl ${TAG}. Nothing to do."
+            exit 0
           fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "dbtl ${TAG}"
+
+          # A re-run finds the branch from the earlier attempt: fetch it so
+          # --force-with-lease has a reference to compare against.
+          git fetch --depth 1 origin "+refs/heads/${branch}:refs/remotes/origin/${branch}" 2>/dev/null || true
+          # The token reaches git only through a credential helper on this one
+          # command, which reads it from the environment — it never lands in
+          # the remote URL, the git config, or the process arguments.
+          # shellcheck disable=SC2016 # $TAP_TOKEN is expanded by the helper, not here.
+          GIT_TERMINAL_PROMPT=0 git \
+            -c credential.helper= \
+            -c credential.helper='!f() { test "$1" = get || return 0; echo username=x-access-token; echo "password=${TAP_TOKEN}"; }; f' \
+            push --force-with-lease origin "HEAD:refs/heads/${branch}"
+
+          export GH_TOKEN="$TAP_TOKEN"
+          existing=$(gh pr list --repo "$TAP_REPO" --head "$branch" --state open --json url --jq '.[0].url // empty')
+          if [ -n "$existing" ]; then
+            echo "Updated the open PR: $existing"
+            exit 0
+          fi
+          release_url="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          gh pr create \
+            --repo "$TAP_REPO" \
+            --base "$base_branch" \
+            --head "$branch" \
+            --title "dbtl ${TAG}" \
+            --body "Update the \`dbtl\` formula to [${TAG}](${release_url})."
 
   # Renders the demo tape at the release tag and attaches demo.gif to the
   # release — a convenience asset, not a shipped artifact: nothing depends

@@ -17,8 +17,9 @@ Releases are almost fully automated. The flow is:
    Anything else is left to you.
 3. Merge that PR. The merge triggers **Release**
    (`.github/workflows/release.yml`), which tags `vX.Y.Z` at the merge
-   commit, builds every target, publishes the GitHub release, and updates
-   the Homebrew tap.
+   commit, builds every target, publishes the GitHub release, and opens a
+   formula update PR on the Homebrew tap, which the tap merges once its
+   checks pass.
 
 ## What the release pipeline produces
 
@@ -76,13 +77,17 @@ never tags, publishes, attests, attaches, or touches the tap.
 
 ## Secrets and one-time setup
 
-The pipeline needs no personal access token. `bump.yml` and `release.yml`
-run on the job's `GITHUB_TOKEN`. The only secret is
-`HOMEBREW_TAP_DEPLOY_KEY`: the private half of an SSH deploy key that lets
-the Homebrew job clone `hytfjwr/homebrew-tap` and push `Formula/dbtl.rb`.
-The formula covers the four macOS/GNU-Linux targets (binary + completions
-+ man page). Without the secret the job logs a notice and skips — the
-release itself still publishes.
+`bump.yml` and `release.yml` run on the job's `GITHUB_TOKEN`. The only
+secret is `HOMEBREW_TAP_TOKEN`: a fine-grained personal access token owned
+by `hytfjwr`, limited to `hytfjwr/homebrew-tap`, with **Contents** and
+**Pull requests** set to read and write. Only the Homebrew job's last step
+receives it. That job writes `Formula/dbtl.rb`, pushes it to a
+`release/dbtl-vX.Y.Z` branch on the tap, and opens a PR (or updates the open
+one on a re-run). The tap merges that PR on its own once `brew test-bot`
+passes, because the PR is opened by `hytfjwr` from a branch of the tap and
+changes only `Formula/`. The formula covers the four macOS/GNU-Linux
+targets (binary + completions + man page). Without the secret the job logs
+a notice and skips — the release itself still publishes.
 
 One-time setup for this flow:
 
@@ -94,10 +99,10 @@ One-time setup for this flow:
 2. Let github-actions[bot] create `release/v*` branches. If the `release/v*`
    branch rules restrict creation to admins, the bot's push is refused —
    relax the creation rule or give the bot a bypass.
-3. Register the deploy key. Generate an unencrypted SSH key pair, add the
-   public half on `hytfjwr/homebrew-tap` as a deploy key with write
-   access, and store the private half as this repository's
-   `HOMEBREW_TAP_DEPLOY_KEY` secret.
+3. Create the tap token. Make a fine-grained personal access token with
+   access to `hytfjwr/homebrew-tap` only and the **Contents** and **Pull
+   requests** permissions set to read and write, and store it as this
+   repository's `HOMEBREW_TAP_TOKEN` secret. Renew it before it expires.
 
 A `RELEASE_GITHUB_TOKEN` secret, if still present from an earlier setup,
 is no longer read by any workflow and can be deleted once a release has
@@ -117,10 +122,10 @@ gone through on this flow.
   force-pushing it. Ask an admin to delete `release/vX.Y.Z`, then re-run
   the workflow.
 - **Only the Homebrew tap update failed.** Nothing else depends on that
-  job — fix the cause and re-run just the failed job.
-- **The github.com host-key check failed.** GitHub rotated its ed25519
-  host key. Verify the new fingerprint against GitHub's published SSH key
-  fingerprints, then update the `GITHUB_HOST_KEY` pin in `release.yml`.
+  job — fix the cause and re-run just the failed job. A push or PR refusal
+  usually means `HOMEBREW_TAP_TOKEN` expired or lost a permission.
+- **The tap PR stayed open.** The tap merges it only after `brew test-bot`
+  passes. Fix the formula on the PR's branch, or merge it by hand.
 
 ## Pre-release checklist
 
@@ -138,5 +143,5 @@ gone through on this flow.
 - [ ] Confirm the `vX.Y.Z` release published all archives, `checksums.txt`,
       the SBOM, `demo.gif`, and attestations; spot-check
       `gh attestation verify dbtl-vX.Y.Z-*.tar.gz --repo hytfjwr/dbtl`.
-- [ ] Confirm the Homebrew formula updated (or the notice explaining why
-      not).
+- [ ] Confirm the tap's `dbtl vX.Y.Z` PR merged and the Homebrew formula
+      updated (or the notice explaining why not).
