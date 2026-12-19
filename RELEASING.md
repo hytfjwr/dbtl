@@ -143,5 +143,6 @@ gone through on this flow.
 - [ ] Confirm the `vX.Y.Z` release published all archives, `checksums.txt`,
       the SBOM, `demo.gif`, and attestations; spot-check
       `gh attestation verify dbtl-vX.Y.Z-*.tar.gz --repo hytfjwr/dbtl`.
-- [ ] Confirm the tap's `dbtl vX.Y.Z` PR merged and the Homebrew formula
-      updated (or the notice explaining why not).
+- [ ] Confirm the tap's PR for `vX.Y.Z` (branch `release/dbtl-vX.Y.Z`)
+      merged and the Homebrew formula updated (or the notice explaining
+      why not).
