@@ -853,18 +853,70 @@ where
 /// phrase (no file exists to name).
 const PARSE_MANIFEST_ERR: &str = "failed to parse manifest JSON";
 
+/// The largest `manifest.json` [`load_manifest`] reads: 2 GiB. Real
+/// large projects produce manifests in the hundreds of MB (a 10,000-model
+/// `cargo xtask synth` project is ~30 MB; real nodes carry far more text),
+/// so this leaves generous headroom while stopping a wrong path (a disk
+/// image, `/dev/zero`) before it exhausts memory — parsing holds the text
+/// and the parsed tree at once, several times the file's size.
+const MAX_MANIFEST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
 /// Read and parse a manifest from disk.
 ///
-/// Returns `Err` (never panics) when the file is missing or the contents are
-/// not valid JSON / do not match the expected manifest shape. The error
-/// message names the cause (file read vs JSON parse).
+/// Returns `Err` (never panics) when the file is missing, larger than
+/// 2 GiB, or the contents are not valid JSON / do not match the expected
+/// manifest shape. The error message names the cause (file read, size, or
+/// JSON parse).
 pub fn load_manifest<P: AsRef<Path>>(path: P) -> Result<RawManifest> {
     let path = path.as_ref();
-    let contents = std::fs::read_to_string(path)
-        .with_context(|| format!("failed to read manifest file: {}", path.display()))?;
+    let contents = read_manifest_text(path, MAX_MANIFEST_BYTES)?;
     let manifest: RawManifest = serde_json::from_str(&contents)
         .with_context(|| format!("{PARSE_MANIFEST_ERR}: {}", path.display()))?;
     Ok(manifest)
+}
+
+/// The manifest file's text, refused past `limit` bytes. The size is checked
+/// on the opened file before reading, and the read itself stops one byte
+/// past `limit`, so a file that grows mid-read (or a device that reports no
+/// size) can't slip past the check.
+fn read_manifest_text(path: &Path, limit: u64) -> Result<String> {
+    use std::io::Read;
+    let read_err = || format!("failed to read manifest file: {}", path.display());
+    let file = std::fs::File::open(path).with_context(read_err)?;
+    let len = file.metadata().with_context(read_err)?.len();
+    if len > limit {
+        anyhow::bail!(
+            "manifest file is too large: {} is {}, over the {} limit",
+            path.display(),
+            byte_size(len),
+            byte_size(limit)
+        );
+    }
+    let mut contents = String::new();
+    // The metadata size sizes the buffer up front, as `fs::read_to_string`
+    // would — `Take` hides it from the reader's own size hint.
+    contents
+        .try_reserve_exact(usize::try_from(len).unwrap_or(0))
+        .with_context(read_err)?;
+    file.take(limit.saturating_add(1))
+        .read_to_string(&mut contents)
+        .with_context(read_err)?;
+    if contents.len() as u64 > limit {
+        anyhow::bail!(
+            "manifest file is too large: {} grew past the {} limit while being read",
+            path.display(),
+            byte_size(limit)
+        );
+    }
+    Ok(contents)
+}
+
+/// `N bytes (X.Y MiB)` — exact for the error, readable at a glance.
+fn byte_size(bytes: u64) -> String {
+    format!(
+        "{bytes} bytes ({:.1} MiB)",
+        bytes as f64 / (1024.0 * 1024.0)
+    )
 }
 
 /// Parse a manifest from its JSON text — the in-memory counterpart of
@@ -880,6 +932,49 @@ pub fn parse_manifest(contents: &str) -> Result<RawManifest> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manifest_over_the_size_limit_is_refused_with_both_sizes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("manifest.json");
+        let text = r#"{"nodes": {}, "sources": {}}"#;
+        std::fs::write(&path, text).unwrap();
+        let len = text.len() as u64;
+
+        // At the limit the file reads in full.
+        assert_eq!(read_manifest_text(&path, len).unwrap(), text);
+
+        // One byte under it, the size check refuses before reading and
+        // names the file, its size, and the limit.
+        let err = format!("{:#}", read_manifest_text(&path, len - 1).unwrap_err());
+        assert!(err.contains("manifest file is too large"), "{err}");
+        assert!(err.contains(&path.display().to_string()), "{err}");
+        assert!(err.contains(&format!("is {len} bytes")), "{err}");
+        assert!(
+            err.contains(&format!("over the {} bytes", len - 1)),
+            "{err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manifest_read_stops_at_the_limit_when_the_size_is_unknown() {
+        // A character device reports a size of 0 but never ends — only the
+        // bounded read stops it.
+        let err = format!(
+            "{:#}",
+            read_manifest_text(Path::new("/dev/zero"), 1024).unwrap_err()
+        );
+        assert!(err.contains("grew past the 1024 bytes"), "{err}");
+    }
+
+    #[test]
+    fn missing_manifest_still_reports_a_read_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.json");
+        let err = format!("{:#}", load_manifest(&path).unwrap_err());
+        assert!(err.contains("failed to read manifest file"), "{err}");
+    }
 
     #[test]
     fn version_fields_take_the_declared_value_verbatim() {

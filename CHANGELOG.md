@@ -8,6 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Loading a `manifest.json` larger than 2 GiB now fails with an error that
+  names the file's size and the limit, instead of reading it whole into
+  memory. Real manifests, even for very large projects, stay well under
+  the limit.
 - The TUI exports (`e` for the lineage, `e` in the `D` modal for the PR
   impact report) no longer overwrite an existing file: a taken name gets
   a `-1`, `-2`, … suffix before the extension, and the toast names the
