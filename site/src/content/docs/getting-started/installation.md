@@ -28,10 +28,11 @@ Each archive contains the `dbtl` binary, `LICENSE`, `README.md`, shell completio
 
 ### Verify the download
 
-Download `checksums.txt` from the same release, next to the archive. Then verify the digest and the build provenance before you unpack:
+Download `checksums.txt` from the same release, next to the archive. Then verify the digest and the build provenance before you unpack. On macOS use `shasum -a 256`, which every macOS release ships (older releases have no `sha256sum`); on Linux use `sha256sum`:
 
 ```sh
-sha256sum --check --ignore-missing checksums.txt
+shasum -a 256 --check --ignore-missing checksums.txt   # macOS
+sha256sum --check --ignore-missing checksums.txt       # Linux
 gh attestation verify dbtl-@DBTL_TAG@-aarch64-apple-darwin.tar.gz --repo hytfjwr/dbtl
 ```
 
