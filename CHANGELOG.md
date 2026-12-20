@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The GitHub Action now verifies the build provenance of the release
+  archive it downloads (`gh attestation verify`) before unpacking it, on
+  top of the SHA-256 check. A failed verification fails the step. Runners
+  without `gh` skip the check with a notice. The new `verify-attestation`
+  input turns the check off; releases before v0.6.0 have no attestation and
+  need it off.
+
 ### Fixed
 
 - Loading a `manifest.json` larger than 2 GiB now fails with an error that

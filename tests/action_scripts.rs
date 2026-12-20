@@ -368,6 +368,7 @@ fn action_yml_declares_the_contracted_inputs_and_outputs() {
         "comment",
         "github-token",
         "dry-run",
+        "verify-attestation",
     ] {
         assert!(
             manifest["inputs"][input].is_mapping(),
@@ -409,6 +410,31 @@ fn action_yml_run_blocks_hold_no_expressions() {
             );
         }
     }
+}
+
+/// The install step gets the job's token (to read the public attestations)
+/// and the `verify-attestation` input, which is on unless the caller opts out.
+#[test]
+fn action_yml_install_step_can_verify_attestations() {
+    let manifest = action_manifest();
+    assert_eq!(
+        manifest["inputs"]["verify-attestation"]["default"].as_str(),
+        Some("true")
+    );
+    let install = manifest["runs"]["steps"]
+        .as_sequence()
+        .expect("runs.steps is a list")
+        .iter()
+        .find(|s| s["name"].as_str() == Some("Install dbtl"))
+        .expect("the Install dbtl step");
+    assert_eq!(
+        install["env"]["GH_TOKEN"].as_str(),
+        Some("${{ github.token }}")
+    );
+    assert_eq!(
+        install["env"]["DBTL_VERIFY_ATTESTATION"].as_str(),
+        Some("${{ inputs.verify-attestation }}")
+    );
 }
 
 /// Forked pull requests get a read-only token: the steps that would write
@@ -606,6 +632,210 @@ fn install_downloads_verifies_and_publishes_the_bin_dir() {
     let log = stub_log(&tmp);
     assert!(log.contains("checksums.txt"), "{log}");
     assert!(log.contains(&artifact), "{log}");
+}
+
+/// The environment of a release install on a Linux x64 runner, plus `extra`.
+fn linux_install_env<'a>(
+    github_path: &'a str,
+    extra: &[(&'a str, &'a str)],
+) -> Vec<(&'a str, &'a str)> {
+    let mut envs = vec![
+        ("DBTL_VERSION", "1.2.3"),
+        ("DBTL_ACTION_REPOSITORY", "o/r"),
+        ("RUNNER_OS", "Linux"),
+        ("RUNNER_ARCH", "X64"),
+        ("GITHUB_PATH", github_path),
+    ];
+    envs.extend_from_slice(extra);
+    envs
+}
+
+/// With the input on, gh on PATH, and a token, the archive's build
+/// provenance is verified against the repository it came from.
+#[test]
+fn install_verifies_the_attestation_with_gh_and_a_token() {
+    let tmp = tempfile::tempdir().unwrap();
+    let artifact = stage_release(&tmp, "1.2.3", "x86_64-unknown-linux-gnu", "1.2.3");
+    let github_path = tmp.path().join("github_path.txt");
+    let out = run_script(
+        "install.sh",
+        &tmp,
+        &linux_install_env(
+            github_path.to_str().unwrap(),
+            &[("DBTL_VERIFY_ATTESTATION", "true"), ("GH_TOKEN", "t")],
+        ),
+    );
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(
+        stdout(&out).contains(&format!("Verified build provenance of {artifact}")),
+        "{}",
+        stdout(&out)
+    );
+    let log = stub_log(&tmp);
+    let verify = log
+        .lines()
+        .find(|l| l.starts_with("gh attestation verify "))
+        .unwrap_or_else(|| panic!("no gh attestation verify call: {log}"));
+    assert!(verify.contains(&artifact), "{verify}");
+    assert!(verify.ends_with("--repo o/r"), "{verify}");
+    assert!(github_path.exists(), "the verified install lands on PATH");
+}
+
+/// A failed verification stops the install before anything is unpacked or
+/// put on PATH.
+#[test]
+fn install_fails_when_the_attestation_does_not_verify() {
+    let tmp = tempfile::tempdir().unwrap();
+    let artifact = stage_release(&tmp, "1.2.3", "x86_64-unknown-linux-gnu", "1.2.3");
+    stub_responses(&tmp, "gh_attest_fail=1\n");
+    let github_path = tmp.path().join("github_path.txt");
+    let out = run_script(
+        "install.sh",
+        &tmp,
+        &linux_install_env(
+            github_path.to_str().unwrap(),
+            &[("DBTL_VERIFY_ATTESTATION", "true"), ("GH_TOKEN", "t")],
+        ),
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr(&out);
+    assert!(
+        err.contains(&format!(
+            "::error::build provenance verification failed for {artifact}"
+        )),
+        "{err}"
+    );
+    assert!(
+        err.contains("stub: no matching attestation"),
+        "gh's own output is shown: {err}"
+    );
+    assert!(!github_path.exists(), "nothing may reach PATH");
+    assert!(
+        std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .all(|e| !e.path().join("dist").exists()),
+        "the archive must not be unpacked"
+    );
+}
+
+/// Without a token gh cannot read attestations: the install notes the skip
+/// and still succeeds on the sha256 check.
+#[test]
+fn install_skips_the_attestation_without_a_token() {
+    let tmp = tempfile::tempdir().unwrap();
+    let artifact = stage_release(&tmp, "1.2.3", "x86_64-unknown-linux-gnu", "1.2.3");
+    let github_path = tmp.path().join("github_path.txt");
+    let out = run_script(
+        "install.sh",
+        &tmp,
+        &linux_install_env(
+            github_path.to_str().unwrap(),
+            &[("DBTL_VERIFY_ATTESTATION", "true")],
+        ),
+    );
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let so = stdout(&out);
+    assert!(
+        so.contains(&format!(
+            "::notice::GH_TOKEN is not set; skipping the build provenance check of {artifact}"
+        )),
+        "{so}"
+    );
+    assert!(
+        so.contains(&format!("Verified sha256 of {artifact}")),
+        "{so}"
+    );
+    assert!(
+        !stub_log(&tmp).contains("gh attestation"),
+        "{}",
+        stub_log(&tmp)
+    );
+}
+
+/// Without gh on PATH the install notes the skip and still succeeds on the
+/// sha256 check. PATH holds only the stubs the install needs and links to
+/// the system tools it runs, so a gh installed on the machine stays hidden.
+#[test]
+fn install_skips_the_attestation_without_gh() {
+    let tmp = tempfile::tempdir().unwrap();
+    let artifact = stage_release(&tmp, "1.2.3", "x86_64-unknown-linux-gnu", "1.2.3");
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::os::unix::fs::symlink(format!("{ROOT}/tests/stubs/curl"), bin.join("curl")).unwrap();
+    let system_path = std::env::var("PATH").unwrap_or_default();
+    for tool in [
+        "bash",
+        "env",
+        "mktemp",
+        "awk",
+        "sha256sum",
+        "shasum",
+        "perl",
+        "tar",
+        "gzip",
+        "mkdir",
+        "cat",
+        "chmod",
+        "dirname",
+        "basename",
+        "cp",
+    ] {
+        if let Some(found) = std::env::split_paths(&system_path)
+            .map(|d| d.join(tool))
+            .find(|p| p.is_file())
+        {
+            std::os::unix::fs::symlink(found, bin.join(tool)).unwrap();
+        }
+    }
+    let github_path = tmp.path().join("github_path.txt");
+    let out = run_script(
+        "install.sh",
+        &tmp,
+        &linux_install_env(
+            github_path.to_str().unwrap(),
+            &[
+                ("DBTL_VERIFY_ATTESTATION", "true"),
+                ("GH_TOKEN", "t"),
+                ("PATH", bin.to_str().unwrap()),
+            ],
+        ),
+    );
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let so = stdout(&out);
+    assert!(
+        so.contains(&format!(
+            "::notice::gh is not on PATH; skipping the build provenance check of {artifact}"
+        )),
+        "{so}"
+    );
+    assert!(
+        github_path.exists(),
+        "the sha256-verified install lands on PATH"
+    );
+}
+
+/// `verify-attestation: false` never calls gh, even with a token at hand.
+#[test]
+fn install_skips_the_attestation_when_the_input_is_off() {
+    let tmp = tempfile::tempdir().unwrap();
+    stage_release(&tmp, "1.2.3", "x86_64-unknown-linux-gnu", "1.2.3");
+    let github_path = tmp.path().join("github_path.txt");
+    let out = run_script(
+        "install.sh",
+        &tmp,
+        &linux_install_env(
+            github_path.to_str().unwrap(),
+            &[("DBTL_VERIFY_ATTESTATION", "false"), ("GH_TOKEN", "t")],
+        ),
+    );
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(!stdout(&out).contains("provenance"), "{}", stdout(&out));
+    assert!(
+        !stub_log(&tmp).contains("gh attestation"),
+        "{}",
+        stub_log(&tmp)
+    );
 }
 
 /// `version: local` skips the whole download — the dbtl already on PATH
