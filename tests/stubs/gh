@@ -7,6 +7,7 @@
 #   gh_existing_id   id printed for the comment-list GET (empty = none found)
 #   gh_patch_fail    nonempty = the PATCH (comment update) call exits 1
 #   gh_post_fail     nonempty = the POST (new comment) call exits 1
+#   gh_attest_fail   nonempty = `gh attestation verify` exits 1
 # For `-F body=@<file>` calls the file is copied to $STUB_DIR/last_body.md
 # so tests can assert the exact comment body.
 set -u
@@ -15,6 +16,14 @@ printf ' %q' "$@" >>"$STUB_LOG"
 printf '\n' >>"$STUB_LOG"
 # shellcheck source=/dev/null
 [ -f "${STUB_DIR:-}/responses.env" ] && . "${STUB_DIR}/responses.env"
+
+if [ "${1:-}" = "attestation" ]; then
+	if [ -n "${gh_attest_fail:-}" ]; then
+		echo "stub: no matching attestation" >&2
+		exit 1
+	fi
+	exit 0
+fi
 
 [ "${1:-}" = "api" ] || exit 0
 shift

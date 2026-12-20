@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Install dbtl from the release artifacts of the repository this action came
 # from: pick the artifact matching the runner, download it together with
-# checksums.txt, verify its sha256, unpack it, and put it on PATH.
+# checksums.txt, verify its sha256 and (with `gh`) its build provenance,
+# unpack it, and put it on PATH.
 # `version: local` skips all of this and uses the dbtl already on PATH.
 set -euo pipefail
 
@@ -47,6 +48,23 @@ fi
 
 dbtl_verify_sha256 "$sums" "$artifact" "$file"
 echo "Verified sha256 of ${artifact}"
+
+# The sha256 only proves the archive matches checksums.txt from the same
+# release; the attestation proves the release workflow built it. gh needs a
+# token even for public attestations, so without gh or a token this check is
+# skipped with a notice and the sha256 check stands alone.
+if [ "${DBTL_VERIFY_ATTESTATION:-}" = "true" ]; then
+	if ! command -v gh >/dev/null 2>&1; then
+		echo "::notice::gh is not on PATH; skipping the build provenance check of ${artifact} (the sha256 check passed)"
+	elif [ -z "${GH_TOKEN:-}" ]; then
+		echo "::notice::GH_TOKEN is not set; skipping the build provenance check of ${artifact} (the sha256 check passed)"
+	elif gh attestation verify "$file" --repo "$repo" >"$work/attestation.log" 2>&1; then
+		echo "Verified build provenance of ${artifact}"
+	else
+		cat "$work/attestation.log" >&2
+		dbtl_die "build provenance verification failed for ${artifact}: gh attestation verify found no valid attestation from ${repo}. The archive was not installed. Set verify-attestation: false only if you trust this release by other means"
+	fi
+fi
 
 dest="$work/dist"
 mkdir -p "$dest"

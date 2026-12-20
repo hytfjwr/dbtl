@@ -19,6 +19,15 @@ inputs:
       nothing and uses the `dbtl` already on PATH.
     required: false
     default: ''
+  verify-attestation:
+    description: >-
+      Verify the downloaded archive's build provenance with `gh attestation
+      verify` before unpacking it, on top of the sha256 check. A failed
+      verification fails the step. When `gh` is not on PATH the step skips
+      this check with a notice. Releases before v0.6.0 have no attestation,
+      so installing one of them needs `false`. Set to `false` to skip it.
+    required: false
+    default: 'true'
   project-dir:
     description: The dbt project directory, relative to the repository root.
     required: false
@@ -109,6 +118,10 @@ runs:
         DBTL_VERSION: ${{ inputs.version }}
         DBTL_ACTION_REF: ${{ github.action_ref }}
         DBTL_ACTION_REPOSITORY: ${{ github.action_repository }}
+        DBTL_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
+        # Read-only use: gh needs a token to read the release's public
+        # attestations.
+        GH_TOKEN: ${{ github.token }}
       run: bash "$GITHUB_ACTION_PATH/action/install.sh"
 
     - name: Run dbtl check

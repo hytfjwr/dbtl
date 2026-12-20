@@ -47,6 +47,7 @@ Pin the action to a commit SHA. The `# @DBTL_TAG@` comment keeps the tag readabl
 | Input | Default | Meaning |
 | ----- | ------- | ------- |
 | `version` | `''` | Release tag to install (`vX.Y.Z`). Empty resolves to the tag the action was invoked at. `local` uses the `dbtl` already on `PATH`. |
+| `verify-attestation` | `true` | Verify the build provenance of the downloaded archive before unpacking it. See [Verified install](#verified-install). |
 | `project-dir` | `.` | dbt project directory, relative to the repository root. |
 | `base-ref` | `''` | Revision `--diff` compares against. Empty uses the PR's base sha, or a push's `before`. A missing commit is fetched at depth 1. |
 | `lint` | `true` | Also run the lint gate set. |
@@ -67,6 +68,14 @@ Pin the action to a commit SHA. The `# @DBTL_TAG@` comment keeps the tag readabl
 | `sarif` | Path to the SARIF file. |
 
 The exit code travels through an output so the comment and SARIF steps run even when a gate fails.
+
+## Verified install
+
+The action downloads the release archive for the runner and checks its SHA-256 against the release's `checksums.txt`. It then runs `gh attestation verify` on the archive before unpacking it. This checks that the dbtl release workflow built the archive. If the check fails, the step fails and nothing is installed.
+
+The check uses the GitHub CLI and the job's `GITHUB_TOKEN`, which the action passes to the install step on its own. It needs no extra permissions, because the attestations of a public repository are readable with any token. On a self-hosted runner without `gh`, the action logs a notice, skips the check, and installs on the SHA-256 check alone.
+
+Releases before v0.6.0 were published without attestations, so the check fails for them. To install one of those with `version`, or to skip the check for another reason, set `verify-attestation: 'false'`. To run the same check by hand, see [Verify the download](../getting-started/installation.md#verify-the-download).
 
 ## SARIF and PR comments
 
