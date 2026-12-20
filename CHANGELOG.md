@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.7] - 2026-12-20
+
 ### Added
 
 - The GitHub Action now verifies the build provenance of the release
@@ -1171,7 +1173,8 @@ Maintenance release — dependency updates only.
 - Initial release: a terminal UI for dbt model lineage, from a compiled
   `target/manifest.json` or straight from project source.
 
-[Unreleased]: https://github.com/hytfjwr/dbtl/compare/v0.7.6...HEAD
+[Unreleased]: https://github.com/hytfjwr/dbtl/compare/v0.7.7...HEAD
+[0.7.7]: https://github.com/hytfjwr/dbtl/compare/v0.7.6...v0.7.7
 [0.7.6]: https://github.com/hytfjwr/dbtl/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/hytfjwr/dbtl/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/hytfjwr/dbtl/compare/v0.7.3...v0.7.4
