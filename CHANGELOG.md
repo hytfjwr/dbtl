@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.8] - 2026-12-20
+
 ### Security
 
 - Update `lru` to 0.18.2 (RUSTSEC-2026-0253) and `rustix` to 1.1.6
@@ -1178,7 +1180,8 @@ Maintenance release — dependency updates only.
 - Initial release: a terminal UI for dbt model lineage, from a compiled
   `target/manifest.json` or straight from project source.
 
-[Unreleased]: https://github.com/hytfjwr/dbtl/compare/v0.7.7...HEAD
+[Unreleased]: https://github.com/hytfjwr/dbtl/compare/v0.7.8...HEAD
+[0.7.8]: https://github.com/hytfjwr/dbtl/compare/v0.7.7...v0.7.8
 [0.7.7]: https://github.com/hytfjwr/dbtl/compare/v0.7.6...v0.7.7
 [0.7.6]: https://github.com/hytfjwr/dbtl/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/hytfjwr/dbtl/compare/v0.7.4...v0.7.5
