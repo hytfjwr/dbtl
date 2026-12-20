@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- Update `lru` to 0.18.2 (RUSTSEC-2026-0253) and `rustix` to 1.1.6
+  (RUSTSEC-2026-0486) in the lockfile the release binaries are built from.
+
 ## [0.7.7] - 2026-12-20
 
 ### Added
