@@ -74,7 +74,7 @@ jobs:
       # `shellcheck` it finds on PATH, and the script lint runs it directly,
       # so both use this one install — it comes before both.
       - name: Install shellcheck
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: shellcheck
 
@@ -87,7 +87,7 @@ jobs:
       # annotations.
       - name: Lint workflows
         if: ${{ !cancelled() }}
-        uses: jdx/jactionlint@78d575f30adb2ba976bff105df28d1c152f2b14e # v2.7.1
+        uses: jdx/jactionlint@a802612e0846e690cda57bfdd3113b53cf4683a2 # v2.7.2
 
       # `fix: false` is `pinact run --check` (the default would try to push a
       # fix); `verify` also checks each pinned SHA matches its trailing
