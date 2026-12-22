@@ -43,7 +43,7 @@
     position: sticky;
     top: var(--top-h);
     z-index: 20;
-    margin: 0 calc(-1*var(--sp-4));
+    margin: 0 calc(-1 * var(--sp-4));
     padding: 8px var(--sp-4);
     background: var(--bg);
     border-bottom: 1px solid var(--line);
@@ -147,8 +147,8 @@
   }
   .tabs {
     order: 3;
-    width: calc(100% + 2*var(--sp-4));
-    margin: 0 calc(-1*var(--sp-4));
+    width: calc(100% + 2 * var(--sp-4));
+    margin: 0 calc(-1 * var(--sp-4));
     height: 40px;
     border-top: 1px solid var(--line);
   }

@@ -115,9 +115,9 @@
   z-index: 0;
   left: 0;
   top: 0;
-  height: calc(var(--art-lh)*1em);
-  width: calc(var(--w, 0)*1ch);
-  transform: translate(calc(var(--x, 0)*1ch), calc(var(--y, 0)*var(--art-lh)*1em));
+  height: calc(var(--art-lh) * 1em);
+  width: calc(var(--w, 0) * 1ch);
+  transform: translate(calc(var(--x, 0) * 1ch), calc(var(--y, 0) * var(--art-lh) * 1em));
   background: var(--band);
   border-radius: 2px;
   opacity: 0;
