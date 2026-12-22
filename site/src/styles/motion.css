@@ -76,7 +76,7 @@
   }
 }
 .caret {
-  animation: blink calc(var(--blink)*2) steps(1, end) 6;
+  animation: blink calc(var(--blink) * 2) steps(1, end) 6;
 }
 @keyframes blink {
   50% {
@@ -87,7 +87,7 @@
 /* 6.3 lineage: path trace, cursor ink, match flash */
 .lin .on.fresh {
   animation: path-in var(--dur-2) steps(2, end) backwards;
-  animation-delay: calc(var(--i, 0)*var(--cell)*0.6);
+  animation-delay: calc(var(--i, 0) * var(--cell) * 0.6);
 }
 @keyframes path-in {
   from {
@@ -104,7 +104,7 @@
 }
 .lin .nm.hit.fresh {
   animation: hit-in var(--dur-3) steps(3, end) backwards;
-  animation-delay: calc(var(--i, 0)*var(--cell)*0.25);
+  animation-delay: calc(var(--i, 0) * var(--cell) * 0.25);
 }
 @keyframes hit-in {
   from {
@@ -124,7 +124,7 @@
 
 /* 6.4 feedback: copy flash, search palette, drawer */
 .flash {
-  animation: flash calc(var(--dur-3)*2) var(--ease-out);
+  animation: flash calc(var(--dur-3) * 2) var(--ease-out);
 }
 @keyframes flash {
   from {
